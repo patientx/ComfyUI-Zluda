@@ -1,5 +1,13 @@
 <div align="center">
 
+<a href="https://www.patreon.com/c/patientx">
+  <img src="https://shields.io" alt="Support on Patreon" />
+</a>
+
+</div> 
+
+<div align="center">
+
 # ComfyUI-ZLUDA
 
 Windows-only version of ComfyUI which uses ZLUDA to get better performance with AMD GPUs.
