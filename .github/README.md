@@ -1,7 +1,7 @@
 <div align="center">
 
 <a href="https://www.patreon.com/c/patientx">
-  <img src="https://shields.io" alt="Support on Patreon" />
+  <img src="[https://shields.io](https://shields.io/badge/Patreon-Support%20My%20Work-F96854?style=for-the-badge&logo=patreon&logoColor=white)" alt="Support on Patreon" />
 </a>
 
 </div> 
