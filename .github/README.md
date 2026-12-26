@@ -43,7 +43,7 @@ The antiviruses, including Windows Defender on my computer, didn't detect them a
 
 In this example we disable cudnn just for vae decoding and enable it after , without connecting the node to image (we could do it but just showing how it can work) 
 
-- Our friend sfinktah's impressive solution for automatically enabling-disabling cudnn on comfyui, the "ovum-cudnn-wrapper" node is now automatically installed when install-n is used. Be sure to go to the node's github page and give him a star. "[https://github.com/sfinktah/ovum-cudnn-wrapper](https://github.com/sfinktah/ovum-cudnn-wrapper]" . Also adding a new "wan 2.2 i2v workflow" based on kijai's excellent wan wrapper node pack into the cfz/workflows folder, try it and of course you can remove the image input and just use it as a t2v as well (with correct loras for that). Please read the nodes carefully, 
+- Our friend sfinktah's impressive solution for automatically enabling-disabling cudnn on comfyui, the "ovum-cudnn-wrapper" node is now automatically installed when install-n is used. Be sure to go to the node's github page and give him a star. [https://github.com/sfinktah/ovum-cudnn-wrapper](https://github.com/sfinktah/ovum-cudnn-wrapper). Also adding a new "wan 2.2 i2v workflow" based on kijai's excellent wan wrapper node pack into the cfz/workflows folder, try it and of course you can remove the image input and just use it as a t2v as well (with correct loras for that). Please read the nodes carefully, 
 
 - **Changed node storage folder and added CFZ-Condition-Caching node. This allows you to save-load conditionings -prompts basically- it helps on two fronts, if you are using same prompts over and over it skips the clip part AND more importantly it skips loading clip model all together, giving you more memory to load other stuff, main model being the most important. (It is based on this nodepack, [https://github.com/alastor-666-1933/caching_to_not_waste](https://github.com/alastor-666-1933/caching_to_not_waste))
 
@@ -88,7 +88,7 @@ In this example we disable cudnn just for vae decoding and enable it after , wit
 
 ### Documentation
 
-- **Added a "Small Flux Guide"** - aims to use low VRAM and provides the basic necessary files needed to get Flux generation running. [View Guide](fluxguide.md)
+- **Added a "Small Flux Guide"** - aims to use low VRAM and provides the basic necessary files needed to get Flux generation running. [View Guide](../fluxguide.md)
 
 </details>
 
@@ -116,7 +116,7 @@ Note: You *might* need older drivers for sdk 5.7.1 and old ZLUDA to work so if y
   * Check the PATH system variable and ensure that `C:\Program Files\AMD\ROCm\5.7\bin` is in the list. If not, add it.
   * Make sure the system variables HIP_PATH and HIP_PATH_57 exist, both should have this value: `C:\Program Files\AMD\ROCm\5.7\`
 
-3. Get library files for your GPU from Brknsoul Repository (for HIP 5.7.1) [https://github.com/brknsoul/ROCmLibs](https://github.com/brknsoul/ROCmLibs) or [https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/fil`](https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/file)
+3. Get library files for your GPU from Brknsoul Repository (for HIP 5.7.1) [https://github.com/brknsoul/ROCmLibs](https://github.com/brknsoul/ROCmLibs) or [https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/file](https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/file)
 
 * Go to folder `C:\Program Files\AMD\ROCm\5.7\bin\rocblas`, look for a "library" folder, backup the files inside to somewhere else.
 
@@ -265,7 +265,6 @@ IF YOUR GPU IS NOT LISTED AS SUPPORTED BY HIP 6.4.2:
   
 ### Common Error Messages
 - `module 'torch.compiler' has no attribute 'is_compiling'` error, add `--disable-async-offload` to the launcher batch file. (this is now added by default to both bat files, you can try without it and if that works for you, all is good.) (thanks https://github.com/nota-rudveld)
-aster` now you can git pull
 -  `caffe2_nvrtc.dll`-related errors: if you are sure you properly installed hip and can see it on path, please DON'T use python from windows store, use the link provided or 3.11 from the official website. After uninstalling python from windows store and installing the one from the website, be sure the delete venv folder, and run install.bat once again.
 - `RuntimeError: GET was unable to find an engine to execute this computation` or `RuntimeError: FIND was unable to find an engine to execute this computation` in the vae decoding stage, please use CFZ CUDNN Toggle node between ksampler latent and vae decoding. And leave the enable_cudnn setting "False" , this persists until you close the comfyui from the commandline for the rest of that run. So you won't see this error again.
 
@@ -285,7 +284,7 @@ That node can actually be used between conditioning or image loading etc so it's
   1. `C:\Users\yourusername\AppData\Local\ZLUDA\ComputeCache`
   2. `C:\Users\yourusername\.miopen`
   3. `C:\Users\yourusername\.triton`
-- If you can't git pull to the latest version, run these commands, `git fetch --all` and then `git reset --hard origin/m`
+- If you can't git pull to the latest version, run these commands, `git fetch --all` and then `git reset --hard origin/master`
 
 ### If ComfyUI is Rendering Using Your Integrated Graphics
 - If you have an integrated GPU by AMD (e.g. AMD Radeon(TM) Graphics) you need to add `HIP_VISIBLE_DEVICES=1` to your environment variables. Other possible variables to use :
