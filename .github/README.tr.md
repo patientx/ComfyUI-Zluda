@@ -1,5 +1,3 @@
-[English](README.md) | **Türkçe**
-
 <div align="center">
 <a href="https://www.patreon.com/checkout/patientx?rid=30204682">
   <img src="https://shields.io/badge/Patreon-Support%20My%20Work-F96854?style=for-the-badge&logo=patreon&logoColor=white" alt="Patreon'da destek ol" />
@@ -9,6 +7,7 @@
 <div align="center">
 
 # ComfyUI-ZLUDA
+[English](README.md) | **Türkçe**
 
 AMD ekran kartlarında daha iyi performans için ZLUDA kullanan, yalnızca Windows'a özel ComfyUI sürümü.
 
