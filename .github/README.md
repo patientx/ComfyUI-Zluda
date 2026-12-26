@@ -8,6 +8,8 @@
 
 # ComfyUI-ZLUDA
 
+**English** | [Türkçe](README.tr.md)
+
 Windows-only version of ComfyUI which uses ZLUDA to get better performance with AMD GPUs.
 
 </div>
