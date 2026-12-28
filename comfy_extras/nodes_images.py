@@ -17,13 +17,17 @@ import uuid
 
 import zlib
 import comfy.utils
+import comfy.model_management
 from av.video.reformatter import ColorPrimaries, ColorRange, ColorTrc
+from enum import Enum
 from fractions import Fraction
+from typing import TypedDict
 from PIL.Image import Exif
 
 from server import PromptServer
 from comfy_api.latest import ComfyExtension, IO, UI
 from comfy_execution.preview_tonemap import linear_to_preview
+from comfy_extras.color_util import hex_to_rgb
 from comfy.cli_args import args
 from typing_extensions import override
 
@@ -182,7 +186,7 @@ def _crop_image_with_mask(item_image, item_mask, max_image_size=1024, pad_factor
 
     bg = torch.tensor(bg_rgb, dtype=cropped_img.dtype, device=cropped_img.device).view(1, 3, 1, 1)
     composite = (cropped_img * cropped_mask + bg * (1.0 - cropped_mask)).clamp(0, 1)
-    return composite, crop_bbox, scene_size
+    return composite, cropped_mask, crop_bbox, scene_size
 
 
 class ImageCropToMask(IO.ComfyNode):
@@ -207,7 +211,7 @@ class ImageCropToMask(IO.ComfyNode):
                 IO.Int.Input("grow_mask", default=0, min=-32, max=32, step=1, tooltip="Grow or shrink the mask by this many pixels before cropping."),
                 IO.Color.Input("background", default="#000000", tooltip="Background color behind the masked subject."),
             ],
-            outputs=[IO.Image.Output(display_name="images")],
+            outputs=[IO.Image.Output(display_name="images"), IO.Mask.Output(display_name="masks")],
         )
 
     @classmethod
@@ -223,20 +227,21 @@ class ImageCropToMask(IO.ComfyNode):
         if masks.shape[-2:] != images.shape[1:3]:
             masks = comfy.utils.common_upscale(masks.unsqueeze(1).float(), images.shape[2], images.shape[1], "bilinear", "disabled").squeeze(1)
 
-        out_images = []
+        out_images, out_masks = [], []
         for b in range(batch_size):
-            composite, _, _ = _crop_image_with_mask(
+            composite, cropped_mask, _, _ = _crop_image_with_mask(
                 images[b], masks[b], max_image_size=max(width, height), pad_factor=pad_factor,
                 mask_offset=grow_mask, bg_rgb=bg_rgb, aspect_ratio=width / height,
             )
             composite = comfy.utils.common_upscale(composite, width, height, "lanczos", "disabled")
             out_images.append(composite.movedim(-3, -1))
+            out_masks.append(comfy.utils.common_upscale(cropped_mask, width, height, "lanczos", "disabled").reshape(1, height, width).clamp(0, 1))
 
         result = torch.cat(out_images, dim=0).to(
             device=comfy.model_management.intermediate_device(),
             dtype=comfy.model_management.intermediate_dtype(),
         )
-        return IO.NodeOutput(result)
+        return IO.NodeOutput(result, torch.cat(out_masks, dim=0).to(comfy.model_management.intermediate_device()))
 
 
 class BoundingBox(IO.ComfyNode):
@@ -607,7 +612,7 @@ class ResizeAndPadImage(IO.ComfyNode):
                 IO.Int.Input("target_width", default=512, min=1, max=nodes.MAX_RESOLUTION, step=1),
                 IO.Int.Input("target_height", default=512, min=1, max=nodes.MAX_RESOLUTION, step=1),
                 IO.Combo.Input("padding_color", options=["white", "black"], advanced=True),
-                IO.Combo.Input("interpolation", options=["area", "bicubic", "nearest-exact", "bilinear", "lanczos"], advanced=True),
+                IO.Combo.Input("interpolation", options=["area", "bicubic", "nearest-exact", "bilinear", "lanczos", "ravu"], advanced=True),
             ],
             outputs=[IO.Image.Output()],
         )
@@ -644,6 +649,147 @@ class ResizeAndPadImage(IO.ComfyNode):
         return IO.NodeOutput(output)
 
     resize_and_pad = execute  # TODO: remove
+
+
+class PadType(str, Enum):
+    PAD_DIMENSIONS = "pad dimensions"
+    PAD_BY = "pad by multiplier"
+    PAD_TO_MULTIPLE = "pad to multiple"
+
+
+class PadStyle(str, Enum):
+    COLOR = "color"
+    MIRROR = "mirror image"
+
+
+def split_padding(total: int) -> tuple[int, int]:
+    return total // 2, total - total // 2
+
+
+def mirror_indices(size: int, before: int, after: int, device: torch.device) -> torch.Tensor:
+    # reflect without repeating the edge pixel, repeating the mirrored image when the padding exceeds the size
+    period = max(2 * (size - 1), 1)
+    idx = torch.arange(-before, size + after, device=device).abs() % period
+    return torch.where(idx < size, idx, period - idx)
+
+
+def pad_mirror(image: torch.Tensor, left: int, top: int, right: int, bottom: int) -> torch.Tensor:
+    _, height, width, _ = image.shape
+    rows = mirror_indices(height, top, bottom, image.device)
+    cols = mirror_indices(width, left, right, image.device)
+    return image[:, rows[:, None], cols[None, :]]
+
+
+def feather_weight(size: int, before: int, after: int, feathering: int, device: torch.device) -> torch.Tensor:
+    # integer distances: fp16/bf16 can't represent large pixel indices exactly
+    i = torch.arange(size, device=device)
+    dist = torch.full_like(i, feathering)
+    if before > 0:
+        dist = torch.minimum(dist, i)
+    if after > 0:
+        dist = torch.minimum(dist, size - 1 - i)
+    return ((feathering - dist) / (feathering + 1)).square()
+
+
+def pad_color(image: torch.Tensor, left: int, top: int, right: int, bottom: int, color: str, feathering: int) -> torch.Tensor:
+    batch, height, width, channels = image.shape
+    rgb = [c / 255.0 for c in hex_to_rgb(color[:7])]
+    fill = torch.tensor((rgb + [1.0] * channels)[:channels], dtype=image.dtype, device=image.device)
+
+    out = torch.empty((batch, height + top + bottom, width + left + right, channels), dtype=image.dtype, device=image.device)
+    out[:] = fill
+    inner = out[:, top:top + height, left:left + width]
+    inner.copy_(image)
+
+    if feathering > 0:
+        wy = feather_weight(height, top, bottom, feathering, image.device).to(image.dtype)
+        wx = feather_weight(width, left, right, feathering, image.device).to(image.dtype)
+        inner.lerp_(fill, torch.maximum(wy[:, None], wx[None, :]).unsqueeze(-1))
+    return out
+
+
+class PadImageNode(IO.ComfyNode):
+    class PadTypedDict(TypedDict):
+        padding_type: PadType
+        left: int
+        top: int
+        right: int
+        bottom: int
+        multiplier: float
+        multiple: int
+
+    class PadStyleTypedDict(TypedDict):
+        padding_style: PadStyle
+        color: str
+        feathering: int
+
+    @classmethod
+    def define_schema(cls):
+        return IO.Schema(
+            node_id="PadImageNode",
+            display_name="Pad Image",
+            description="Pad an image with a solid color or a mirrored copy of its edges.",
+            category="image/transform",
+            search_aliases=["pad", "pad image", "padding", "reflect", "mirror", "extend canvas", "expand image", "border"],
+            inputs=[
+                IO.Image.Input("image"),
+                IO.DynamicCombo.Input(
+                    "padding_type",
+                    tooltip="Select how much padding to add: exact amounts per side, a size multiplier, or up to the next multiple.",
+                    options=[
+                        IO.DynamicCombo.Option(PadType.PAD_DIMENSIONS, [
+                            IO.Int.Input("left", default=0, min=0, max=MAX_RESOLUTION, step=1, tooltip="Pixels to add on the left."),
+                            IO.Int.Input("top", default=0, min=0, max=MAX_RESOLUTION, step=1, tooltip="Pixels to add on the top."),
+                            IO.Int.Input("right", default=0, min=0, max=MAX_RESOLUTION, step=1, tooltip="Pixels to add on the right."),
+                            IO.Int.Input("bottom", default=0, min=0, max=MAX_RESOLUTION, step=1, tooltip="Pixels to add on the bottom."),
+                        ]),
+                        IO.DynamicCombo.Option(PadType.PAD_BY, [
+                            IO.Float.Input("multiplier", default=1.0, min=1.0, max=8.0, step=0.01, tooltip="Output size relative to the input (e.g., 1.5 adds 25% on each side). Padding is split evenly between opposite sides."),
+                        ]),
+                        IO.DynamicCombo.Option(PadType.PAD_TO_MULTIPLE, [
+                            IO.Int.Input("multiple", default=32, min=1, max=MAX_RESOLUTION, step=1, tooltip="Pad so width and height are divisible by this number. Padding is split evenly between opposite sides, with the extra pixel going to the right/bottom."),
+                        ]),
+                    ],
+                ),
+                IO.DynamicCombo.Input(
+                    "padding_style",
+                    tooltip="What to fill the padded area with.",
+                    options=[
+                        IO.DynamicCombo.Option(PadStyle.COLOR, [
+                            IO.Color.Input("color", default="#000000", tooltip="Fill color for the padded area. Alpha is ignored."),
+                            IO.Int.Input("feathering", default=0, min=0, max=MAX_RESOLUTION, step=1, tooltip="Blend this many pixels of the image edge into the fill color on the padded sides."),
+                        ]),
+                        IO.DynamicCombo.Option(PadStyle.MIRROR, []),
+                    ],
+                ),
+            ],
+            outputs=[IO.Image.Output(display_name="image")],
+        )
+
+    @classmethod
+    def execute(cls, image: IO.Image.Type, padding_type: PadTypedDict, padding_style: PadStyleTypedDict) -> IO.NodeOutput:
+        _, height, width, _ = image.shape
+        selected_type = padding_type["padding_type"]
+        if selected_type == PadType.PAD_DIMENSIONS:
+            left, top, right, bottom = padding_type["left"], padding_type["top"], padding_type["right"], padding_type["bottom"]
+        elif selected_type == PadType.PAD_BY:
+            left, right = split_padding(round(width * padding_type["multiplier"]) - width)
+            top, bottom = split_padding(round(height * padding_type["multiplier"]) - height)
+        elif selected_type == PadType.PAD_TO_MULTIPLE:
+            multiple = padding_type["multiple"]
+            left, right = split_padding(-width % multiple)
+            top, bottom = split_padding(-height % multiple)
+        else:
+            raise ValueError(f"Unsupported padding type: {selected_type}")
+        if left == top == right == bottom == 0:
+            return IO.NodeOutput(image)
+
+        selected_style = padding_style["padding_style"]
+        if selected_style == PadStyle.MIRROR:
+            return IO.NodeOutput(pad_mirror(image, left, top, right, bottom))
+        elif selected_style == PadStyle.COLOR:
+            return IO.NodeOutput(pad_color(image, left, top, right, bottom, padding_style["color"], padding_style["feathering"]))
+        raise ValueError(f"Unsupported padding style: {selected_style}")
 
 
 class SaveSVGNode(IO.ComfyNode):
@@ -827,16 +973,17 @@ class ImageRotate(IO.ComfyNode):
 class ImageFlip(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
+        template = IO.MatchType.Template("input_type", [IO.Image, IO.Mask])
         return IO.Schema(
             node_id="ImageFlip",
-            search_aliases=["mirror", "reflect"],
-            display_name="Flip Image",
+            search_aliases=["mirror", "reflect", "flip mask"],
+            display_name="Flip Image/Mask",
             category="image/transform",
             inputs=[
-                IO.Image.Input("image"),
+                IO.MatchType.Input("image", template=template, display_name="image or mask"),
                 IO.Combo.Input("flip_method", options=["x-axis: vertically", "y-axis: horizontally"]),
             ],
-            outputs=[IO.Image.Output()],
+            outputs=[IO.MatchType.Output(template=template, display_name="flipped")],
         )
 
     @classmethod
@@ -863,7 +1010,7 @@ class ImageScaleToMaxDimension(IO.ComfyNode):
                 IO.Image.Input("image"),
                 IO.Combo.Input(
                     "upscale_method",
-                    options=["area", "lanczos", "bilinear", "nearest-exact", "bilinear", "bicubic"],
+                    options=["area", "lanczos", "bilinear", "nearest-exact", "bilinear", "bicubic", "ravu"],
                 ),
                 IO.Int.Input("largest_size", default=512, min=0, max=MAX_RESOLUTION, step=1),
             ],
@@ -1262,16 +1409,16 @@ class ImageSDRToHDR(IO.ComfyNode):
 class ImageColorSpace(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
-        spaces = ["sRGB", "HDR", "HDR PQ", "linear", "HDR LogC3", "HDR ACEScct"]
+        spaces = ["sRGB", "HDR", "HDR ACEScct", "HDR LogC3", "HDR PQ", "linear", "linear ACEScg"]
         return IO.Schema(
             node_id="ImageColorSpace",
             display_name="Convert Image Color Space",
             category="image/color",
-            description="Convert sRGB, linear Rec.709, HDR (Rec.2020 HLG), HDR PQ (Rec.2020 PQ), HDR LogC3, and HDR ACEScct. LogC3 uses the EI 800 curve with Rec.709 primaries and codes clamped to [0, 1]. ACEScct uses AP1 primaries and D60 white, with Bradford adaptation to D65. Convert LogC3 or ACEScct to linear for EXR saving. Linear 1.0 uses the same 203-nit reference white as sRGB; HLG uses a 1000-nit reference display. Linear and ACEScct outputs preserve extended values. Linear-to-HDR conversions preserve highlights without tone mapping; HLG and PQ outputs clip negative channels. SDR output and PQ-to-HLG conversion tone-map excess luminance across the batch and compress out-of-gamut colors. Conversions compute in float32 and return the intermediate device and dtype. Straight alpha is not color-transformed.",
+            description="Convert sRGB, linear Rec.709, HDR (Rec.2020 HLG), HDR PQ (Rec.2020 PQ), HDR LogC3, linear ACEScg, and HDR ACEScct. LogC3 uses the EI 800 curve with Rec.709 primaries and codes clamped to [0, 1]. ACEScg is scene-linear AP1 with D60 white. ACEScct is the ACEScg log encoding. Both use Bradford adaptation to D65. Convert LogC3 or ACEScct to linear ACEScg (AP1 scene-linear) or linear (Rec.709) before saving EXR. Linear 1.0 and ACEScg 1.0 use the same 203-nit reference white as sRGB; HLG uses a 1000-nit reference display. Linear, ACEScg, and ACEScct outputs preserve extended values. Linear-to-HDR conversions preserve highlights without tone mapping; HLG and PQ outputs clip negative channels. SDR output and PQ-to-HLG conversion tone-map excess luminance across the batch and compress out-of-gamut colors. Conversions compute in float32 and return the intermediate device and dtype. Straight alpha is not color-transformed.",
             inputs=[
                 IO.Image.Input("image"),
                 IO.Combo.Input("source", options=spaces, default="sRGB", tooltip="Color space of the input pixels."),
-                IO.Combo.Input("destination", options=spaces, default="sRGB", tooltip="Color space of the output pixels. Set the save node to this same color space. Convert LogC3 or ACEScct to linear before saving EXR, or to sRGB/HDR/HDR PQ before saving video."),
+                IO.Combo.Input("destination", options=spaces, default="sRGB", tooltip="Color space of the output pixels. Set the save node to this same color space. Convert LogC3 or ACEScct to linear ACEScg for ACEScg EXR, or to linear for Rec.709 EXR. Convert to sRGB/HDR/HDR PQ before saving video."),
             ],
             outputs=[IO.Image.Output()],
         )
@@ -1289,6 +1436,8 @@ class ImageColorSpace(IO.ComfyNode):
             rgb = _convert_rgb_primaries(srgb_to_linear(rgb), _REC709_TO_REC2020) * _SDR_WHITE_NITS
         elif source == "linear":
             rgb = _convert_rgb_primaries(rgb, _REC709_TO_REC2020) * _SDR_WHITE_NITS
+        elif source == "linear ACEScg":
+            rgb = _convert_rgb_primaries(rgb, _ACESCG_TO_REC2020) * _SDR_WHITE_NITS
         elif source == "HDR LogC3":
             rgb = rgb.clamp(0.0, 1.0)
             low = (rgb - _LOGC3_F) / _LOGC3_E
@@ -1313,6 +1462,8 @@ class ImageColorSpace(IO.ComfyNode):
 
         if destination == "linear":
             rgb = _convert_rgb_primaries(rgb / _SDR_WHITE_NITS, _REC2020_TO_REC709)
+        elif destination == "linear ACEScg":
+            rgb = _convert_rgb_primaries(rgb / _SDR_WHITE_NITS, _REC2020_TO_ACESCG)
         elif destination == "HDR LogC3":
             rgb = _convert_rgb_primaries(rgb / _SDR_WHITE_NITS, _REC2020_TO_REC709).clamp_min(0.0)
             low = _LOGC3_E * rgb + _LOGC3_F
@@ -1392,12 +1543,14 @@ def inject_png_metadata(png_bytes: bytes, prompt: dict | None, extra_pnginfo: di
 
 
 # Standard chromaticities (CIE 1931 xy) for the colorspaces this node writes.
-# Each tuple is (Rx, Ry, Gx, Gy, Bx, By, Wx, Wy). All share D65 white point.
+# Each tuple is (Rx, Ry, Gx, Gy, Bx, By, Wx, Wy).
 _CHROMATICITIES = {
-    # ITU-R BT.709 / sRGB primaries
+    # ITU-R BT.709 / sRGB primaries, D65
     "Rec.709":  (0.6400, 0.3300, 0.3000, 0.6000, 0.1500, 0.0600, 0.3127, 0.3290),
-    # ITU-R BT.2020 (UHDTV / wide-gamut HDR) primaries
+    # ITU-R BT.2020 (UHDTV / wide-gamut HDR) primaries, D65
     "Rec.2020": (0.7080, 0.2920, 0.1700, 0.7970, 0.1310, 0.0460, 0.3127, 0.3290),
+    # ACEScg / AP1 primaries, ACES white (D60). SMPTE ST 2065-1.
+    "ACEScg":   (0.7130, 0.2930, 0.1650, 0.8300, 0.1280, 0.0440, 0.32168, 0.33767),
 }
 
 
@@ -1428,15 +1581,18 @@ def inject_exr_metadata(
     their RGB→XYZ relationship is the `chromaticities` attribute. We pick the
     primaries that match what the user told us their input was:
 
-      colorspace="sRGB" → Rec. 709 / sRGB primaries (D65)
-      colorspace="HDR"  → Rec. 2020 / BT.2100 primaries (D65)
+      colorspace="sRGB"           → Rec. 709 / sRGB primaries (D65)
+      colorspace="HDR"            → Rec. 2020 / BT.2100 primaries (D65)
+      colorspace="linear"         → Rec. 709 primaries (D65)
+      colorspace="linear ACEScg"  → ACEScg / AP1 primaries (D60)
 
     Pixels are always converted to linear scene light upstream (sRGB EOTF
-    inverse for sRGB; HLG OETF inverse for HDR), so the file content is
-    scene-linear in the indicated gamut. OpenEXR has no standard transfer-
-    function attribute (the OpenEXR TSC has discussed adding one but it
-    doesn't exist), so we don't invent one — `chromaticities` plus the EXR
-    linear-by-convention rule fully specifies the color.
+    inverse for sRGB; HLG OETF inverse for HDR; ACEScg is already linear),
+    so the file content is scene-linear in the indicated gamut. OpenEXR has
+    no standard transfer-function attribute (the OpenEXR TSC has discussed
+    adding one but it doesn't exist), so we don't invent one —
+    `chromaticities` plus the EXR linear-by-convention rule fully specifies
+    the color.
 
     Prompt/workflow: written as plain `string` attributes using the same keys
     (`prompt`, `workflow`, ...) that Comfy uses for PNG tEXt chunks, so the
@@ -1458,11 +1614,13 @@ def inject_exr_metadata(
     if colorspace is not None:
         # Map each colorspace option to the RGB primaries the linear pixels
         # are now in. "sRGB" and "linear" both produce Rec. 709 linear; "HDR"
-        # (HLG-encoded Rec. 2020 input) produces Rec. 2020 linear.
+        # (HLG-encoded Rec. 2020 input) produces Rec. 2020 linear; "linear ACEScg"
+        # is already ACEScg / AP1 linear.
         primaries_name = {
-            "sRGB":   "Rec.709",
-            "linear": "Rec.709",
-            "HDR":    "Rec.2020",
+            "sRGB":          "Rec.709",
+            "HDR":           "Rec.2020",
+            "linear":        "Rec.709",
+            "linear ACEScg": "ACEScg",
         }.get(colorspace, "Rec.709")
         new_blob += _exr_attribute(
             "chromaticities",
@@ -1770,6 +1928,7 @@ def _to_scene_linear(img_tensor: torch.Tensor, colorspace: str) -> torch.Tensor:
         return srgb_to_linear(img_tensor)
     if colorspace == "HDR":
         return hlg_to_linear(img_tensor)
+    # "linear" (Rec.709) and "linear ACEScg" (AP1) are already scene-linear.
     return img_tensor
 
 
@@ -1819,11 +1978,13 @@ def _encode_image(
     For EXR the input is interpreted according to `colorspace` and converted
     to scene-linear (EXR's convention) before writing:
 
-      "sRGB"   → input is sRGB-encoded Rec. 709; apply inverse sRGB EOTF.
-      "HDR"    → input is HLG-encoded Rec. 2020 (BT.2100); apply inverse HLG
-                 OETF to get scene-linear, per BT.2100 Note 5a.
-      "linear" → input is already scene-linear (Rec. 709 primaries); write
-                 through unchanged. Use this for renderer/compositor output.
+      "sRGB"           → input is sRGB-encoded Rec. 709; apply inverse sRGB EOTF.
+      "HDR"            → input is HLG-encoded Rec. 2020 (BT.2100); apply inverse HLG
+                         OETF to get scene-linear, per BT.2100 Note 5a.
+      "linear"         → input is already scene-linear (Rec. 709 primaries); write
+                         through unchanged. Use this for renderer/compositor output.
+      "linear ACEScg"  → input is already scene-linear ACEScg (AP1 / D60); write
+                         through unchanged. Use this for ACES VFX plates.
 
     For PNG, colorspace selection does not modify pixels — PNG is delivered
     sRGB-encoded and there is no PNG path for wide-gamut HDR in this node.
@@ -1962,19 +2123,31 @@ class SaveImageAdvanced(IO.ComfyNode):
                         IO.DynamicCombo.Option("png", [
                             IO.Combo.Input("bit_depth", options=["8-bit", "16-bit"], default="8-bit", advanced=True),
                             IO.Combo.Input("input_color_space", options=["sRGB"], default="sRGB", advanced=True),
+                            IO.Combo.Input(
+                                "channels",
+                                options=["auto", "grayscale (1 channel)", "RGB (3 channels)", "RGBA (4 channels)"],
+                                default="auto",
+                                optional=True,
+                                tooltip=(
+                                    "Auto preserves the input channels. Grayscale converts RGB to brightness and discards alpha. "
+                                    "RGB saves color without alpha. RGBA preserves alpha, or adds fully opaque alpha if absent. "
+                                    "Applies to the saved PNG only."
+                                ),
+                            ),
                         ]),
                         IO.DynamicCombo.Option("exr", [
                             IO.Combo.Input("bit_depth", options=["32-bit float", "16-bit float"], default="16-bit float", advanced=True),
                             IO.Combo.Input(
                                 "input_color_space",
-                                options=["sRGB", "HDR", "linear"],
+                                options=["sRGB", "HDR", "linear", "linear ACEScg"],
                                 default="sRGB",
                                 advanced=True,
                                 tooltip=(
                                     "Colorspace of the input tensor. The EXR is always written as scene-linear in the matching gamut.\n"
                                     "sRGB — input is sRGB-encoded Rec.709; the inverse sRGB EOTF is applied.\n"
                                     "HDR — input is HLG-encoded Rec.2020 (BT.2100); the inverse HLG OETF is applied to get scene-linear light.\n"
-                                    "linear — input is already scene-linear (Rec.709 primaries); written through unchanged. Use this for renderer/compositor output."
+                                    "linear — input is already scene-linear (Rec.709 primaries); written through unchanged. Use this for renderer/compositor output.\n"
+                                    "linear ACEScg — input is already scene-linear ACEScg (AP1 / D60); written through unchanged with ACEScg chromaticities."
                                 ),
                             ),
                         ]),
@@ -2080,7 +2253,20 @@ class SaveImageAdvanced(IO.ComfyNode):
 
         write_previews = file_format == "exr" and PromptServer.instance.asset_manager.enabled
         for batch_number, image in enumerate(images):
-            if file_format == "exr":
+            if file_format == "png":
+                channels = format.get("channels", "auto")
+                if image.ndim == 2:
+                    image = image.unsqueeze(-1)
+                if channels == "grayscale (1 channel)" and image.shape[-1] in (3, 4):
+                    image = 0.299 * image[..., :1] + 0.587 * image[..., 1:2] + 0.114 * image[..., 2:3]
+                elif channels in ("RGB (3 channels)", "RGBA (4 channels)"):
+                    if image.shape[-1] == 1:
+                        image = image.expand(-1, -1, 3)
+                    if channels == "RGB (3 channels)":
+                        image = image[..., :3]
+                    elif image.shape[-1] == 3:
+                        image = torch.cat((image, torch.ones_like(image[..., :1])), dim=-1)
+            elif file_format == "exr":
                 if image.ndim == 2:
                     image = image.unsqueeze(-1)  # before conversion, which reads a 4-wide last dim as RGBA
                 image = _to_scene_linear(image, colorspace)
@@ -2127,6 +2313,7 @@ class ImagesExtension(ComfyExtension):
             SaveSVGNode,
             ImageStitch,
             ResizeAndPadImage,
+            PadImageNode,
             GetImageSize,
             GetLatentSize,
             ImageRotate,

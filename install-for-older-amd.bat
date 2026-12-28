@@ -35,9 +35,9 @@ pip install torch==2.2.1 torchvision==0.17.1 torchaudio==2.2.1 --index-url https
 echo  ::  %time:~0,8%  ::  - Installing onnxruntime (required by some nodes)
 pip install onnxruntime --quiet
 echo  ::  %time:~0,8%  ::  - (temporary numpy fix)
-pip install --force-reinstall numpy==1.26.4 --quiet
-echo  ::  %time:~0,8%  ::  -  Installing older transformers & safetensors for older torch.
-pip install --force-reinstall transformers==4.51.3 safetensors==0.5.3 --quiet
+pip install --force-reinstall numpy==1.26.4 "scipy<1.17" --quiet
+echo  ::  %time:~0,8%  ::  -  Installing older transformers and safetensors for older torch.
+pip install transformers==4.51.3 safetensors==0.5.3 --quiet
 echo.
 echo  ::  %time:~0,8%  ::  Custom node(s) installation ...
 echo. 

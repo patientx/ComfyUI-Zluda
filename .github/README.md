@@ -1,18 +1,22 @@
 <div align="center">
+<a href="https://www.patreon.com/checkout/patientx?rid=30204682">
+  <img src="https://shields.io/badge/Patreon-Support%20My%20Work-F96854?style=for-the-badge&logo=patreon&logoColor=white" alt="Support on Patreon" />
+</a>
+</div> 
+
+<div align="center">
 
 # ComfyUI-ZLUDA
 
-Windows-only version of ComfyUI which uses ZLUDA to get better performance with AMD GPUs.
+**English** | [Türkçe](README.tr.md)
 
-<a href="https://patreon.com">
-  <img src="https://shields.io" alt="Support on Patreon" />
-</a>
+Windows-only version of ComfyUI which uses ZLUDA to get better performance with AMD GPUs.
 
 </div>
 
+*** Thank you all for the 1000 stars this project finally got. There is very little that can be done here and if you have something recent like any of the rdna gpus (5000s, 6000-7000 or 9000s and various recent apus. PLEASE USE THE ROCM FORK INSTEAD OF THIS ONE. That one has a future, this one is done. I am only keeping it up-to-date but one of these days we might finally got an update on comfyui that would make it stop working here permanently. 
 
-
-*** Comfyui added partial AMD support with the official torch's , at the moment the supported GPU's on windows start from 7000 series and up. For more information about that go to the official comfyui github page. (https://github.com/comfyanonymous/ComfyUI). This fork is still the best solution for older gpu models and even with the official support, most of the cards performance numbers are near what is achieved with zluda AT THE MOMENT. (it would hopefully change as AMD make the official pytorch builds better). ***
+*** NEW PROJECT for RDNA1 to RDNA4, [comfyui-rocm](https://github.com/patientx-cfz/comfyui-rocm) , it is using AMD's official ROCm and PyTorch packages from their TheRock repo. At the moment, it supports every gpu from RDNA1 (5000 series) to the latest RDNA4 (9000 series). This is different from Comfyui-Zluda , it doesn't use zluda or other 3rd party apps to launch comfyui , it is also partially portable. It auto-detects your GPU (from the supported ones) and installs the necessary ROCm and PyTorch packages plus triton , sage-attention , flash-attention and bitsandbytes comfyui. Give it a try ! ***
 
 <details>
 <summary><strong>FOR THOSE THAT ARE GETTING TROJAN DETECTIONS IN NCCL.DLL IN ZLUDA FOLDER</strong></summary>
@@ -26,12 +30,12 @@ The antiviruses, including Windows Defender on my computer, didn't detect them a
 **SOLUTION: IGNORE THE WARNING AND EXCLUDE THE ZLUDA (or better the whole comfyui-zluda) FOLDER FROM DEFENDER.**
 </details>
 
-***** There was a small problem regarding old passwords getting used instead of the actual one so github's system automatically locked my account and repos , now they are back. Sorry for your troubles and thanks for your concerns. *****
-
 <details>
-<summary><strong>What's New? (07-01-2026)</strong> [:: simpler cfz-cudnn node added ::] </summary>
+<summary><strong>What's New? (19-03-2026)</strong> [:: ltxv2.3 i2v workflow added ::] </summary>
 
 ### Recent Updates
+
+ Added a ltx2.3 workflow to the workflows folder, that is designed to be fast and efficient , while using lowest amount of memory. It is for i2v and it only uses the distilled version of the ltxv2.3 model , no upscaling, no second stage. (based on a workflow by Kijai).
 
  Added a simple "cfz-cudnn" node to the cfz-caching nodes. It is able to connect to ANY node AND can work without outputting to anything so it can be used like this for example (just to make vae work) :
 
@@ -39,7 +43,7 @@ The antiviruses, including Windows Defender on my computer, didn't detect them a
 
 In this example we disable cudnn just for vae decoding and enable it after , without connecting the node to image (we could do it but just showing how it can work) 
 
-- Our friend sfinktah's impressive solution for automatically enabling-disabling cudnn on comfyui, the "ovum-cudnn-wrapper" node is now automatically installed when install-n is used. Be sure to go to the node's github page and give him a star. "[https://github.com/sfinktah/ovum-cudnn-wrapper](https://github.com/sfinktah/ovum-cudnn-wrapper]" . Also adding a new "wan 2.2 i2v workflow" based on kijai's excellent wan wrapper node pack into the cfz/workflows folder, try it and of course you can remove the image input and just use it as a t2v as well (with correct loras for that). Please read the nodes carefully, 
+- Our friend sfinktah's impressive solution for automatically enabling-disabling cudnn on comfyui, the "ovum-cudnn-wrapper" node is now automatically installed when install-n is used. Be sure to go to the node's github page and give him a star. [https://github.com/sfinktah/ovum-cudnn-wrapper](https://github.com/sfinktah/ovum-cudnn-wrapper). Also adding a new "wan 2.2 i2v workflow" based on kijai's excellent wan wrapper node pack into the cfz/workflows folder, try it and of course you can remove the image input and just use it as a t2v as well (with correct loras for that). Please read the nodes carefully, 
 
 - **Changed node storage folder and added CFZ-Condition-Caching node. This allows you to save-load conditionings -prompts basically- it helps on two fronts, if you are using same prompts over and over it skips the clip part AND more importantly it skips loading clip model all together, giving you more memory to load other stuff, main model being the most important. (It is based on this nodepack, [https://github.com/alastor-666-1933/caching_to_not_waste](https://github.com/alastor-666-1933/caching_to_not_waste))
 
@@ -84,7 +88,7 @@ In this example we disable cudnn just for vae decoding and enable it after , wit
 
 ### Documentation
 
-- **Added a "Small Flux Guide"** - aims to use low VRAM and provides the basic necessary files needed to get Flux generation running. [View Guide](fluxguide.md)
+- **Added a "Small Flux Guide"** - aims to use low VRAM and provides the basic necessary files needed to get Flux generation running. [View Guide](../fluxguide.md)
 
 </details>
 
@@ -112,7 +116,7 @@ Note: You *might* need older drivers for sdk 5.7.1 and old ZLUDA to work so if y
   * Check the PATH system variable and ensure that `C:\Program Files\AMD\ROCm\5.7\bin` is in the list. If not, add it.
   * Make sure the system variables HIP_PATH and HIP_PATH_57 exist, both should have this value: `C:\Program Files\AMD\ROCm\5.7\`
 
-3. Get library files for your GPU from Brknsoul Repository (for HIP 5.7.1) [https://github.com/brknsoul/ROCmLibs](https://github.com/brknsoul/ROCmLibs) or [https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/fil`](https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/file)
+3. Get library files for your GPU from Brknsoul Repository (for HIP 5.7.1) [https://github.com/brknsoul/ROCmLibs](https://github.com/brknsoul/ROCmLibs) or [https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/file](https://www.mediafire.com/file/boobrm5vjg7ev50/rocBLAS-HIP5.7.1-win%2528old_gpu%2529.rar/file)
 
 * Go to folder `C:\Program Files\AMD\ROCm\5.7\bin\rocblas`, look for a "library" folder, backup the files inside to somewhere else.
 
@@ -127,7 +131,7 @@ Note: You *might* need older drivers for sdk 5.7.1 and old ZLUDA to work so if y
 6. Copy these commands one by one and press enter after each one:
 
 ```bash
-git clone https://github.com/patientx/ComfyUI-Zluda
+git clone -b pre24patched https://github.com/patientx/ComfyUI-Zluda 
 ```
 
 ```bash
@@ -261,7 +265,6 @@ IF YOUR GPU IS NOT LISTED AS SUPPORTED BY HIP 6.4.2:
   
 ### Common Error Messages
 - `module 'torch.compiler' has no attribute 'is_compiling'` error, add `--disable-async-offload` to the launcher batch file. (this is now added by default to both bat files, you can try without it and if that works for you, all is good.) (thanks https://github.com/nota-rudveld)
-aster` now you can git pull
 -  `caffe2_nvrtc.dll`-related errors: if you are sure you properly installed hip and can see it on path, please DON'T use python from windows store, use the link provided or 3.11 from the official website. After uninstalling python from windows store and installing the one from the website, be sure the delete venv folder, and run install.bat once again.
 - `RuntimeError: GET was unable to find an engine to execute this computation` or `RuntimeError: FIND was unable to find an engine to execute this computation` in the vae decoding stage, please use CFZ CUDNN Toggle node between ksampler latent and vae decoding. And leave the enable_cudnn setting "False" , this persists until you close the comfyui from the commandline for the rest of that run. So you won't see this error again.
 
@@ -281,7 +284,7 @@ That node can actually be used between conditioning or image loading etc so it's
   1. `C:\Users\yourusername\AppData\Local\ZLUDA\ComputeCache`
   2. `C:\Users\yourusername\.miopen`
   3. `C:\Users\yourusername\.triton`
-- If you can't git pull to the latest version, run these commands, `git fetch --all` and then `git reset --hard origin/m`
+- If you can't git pull to the latest version, run these commands, `git fetch --all` and then `git reset --hard origin/master`
 
 ### If ComfyUI is Rendering Using Your Integrated Graphics
 - If you have an integrated GPU by AMD (e.g. AMD Radeon(TM) Graphics) you need to add `HIP_VISIBLE_DEVICES=1` to your environment variables. Other possible variables to use :
